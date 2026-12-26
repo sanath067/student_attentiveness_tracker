@@ -1,5 +1,6 @@
+import sys
+
 import cv2
-from skimage import data, img_as_float
 from skimage.metrics import structural_similarity as ssim
 
 def ssim_compare(img1_path, img2_path) :
@@ -12,5 +13,7 @@ def ssim_compare(img1_path, img2_path) :
     return ssim_score
 
 
-ssim_val = ssim_compare('1.png', '1.png')
-print(ssim_val)
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        sys.exit('Usage: python findmeet.py image1.png image2.png')
+    print(ssim_compare(sys.argv[1], sys.argv[2]))

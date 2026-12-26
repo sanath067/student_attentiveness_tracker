@@ -1,11 +1,14 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash
+import click
+import secrets
 import sqlite3
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'default_secret_key')
+# Without SECRET_KEY a random key is used, so users are logged out when the app restarts
+app.secret_key = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
 
 DATABASE = 'database.db'
 
@@ -31,6 +34,21 @@ def init_db():
             )
         ''')
         conn.commit()
+
+# Create an admin account: flask --app app create-admin
+@app.cli.command('create-admin')
+@click.option('--username', prompt=True)
+@click.password_option()
+def create_admin(username, password):
+    """Create an admin account."""
+    init_db()
+    try:
+        with sqlite3.connect(DATABASE) as conn:
+            conn.execute("INSERT INTO users (username, password, is_admin) VALUES (?, ?, 1)",
+                         (username, generate_password_hash(password)))
+    except sqlite3.IntegrityError:
+        raise click.ClickException('Username already exists.')
+    click.echo(f'Admin account {username} created.')
 
 # Helper function to log activity
 def log_activity(user_id, activity):
@@ -63,9 +81,6 @@ def register():
 def login():
     username = request.form['username']
     password = request.form['password']
-    if username == "admin" and password == "admin":
-        session['is_admin'] = 1
-        return redirect(url_for('admin'))
     with sqlite3.connect(DATABASE) as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE username = ?", (username,))
@@ -75,8 +90,10 @@ def login():
             session['username'] = user[1]
             session['is_admin'] = user[3]
             log_activity(user[0], "Logged in")
-            with open('session.txt', 'w') as file:
-                file.write(str(user[0]))
+            if not user[3]:
+                # main.py reads this file to know which student to monitor
+                with open('session.txt', 'w') as file:
+                    file.write(str(user[0]))
             return redirect(url_for('admin' if user[3] else 'profile'))
         flash("Invalid username or password.")
     return redirect(url_for('home'))
@@ -120,46 +137,36 @@ def activity_log():
         return render_template('activity_log.html', logs=logs)
     return redirect(url_for('home'))
 
-# Duration calculation
-def durc(start, end):
-    if not start or not end:
-        return "N/A"
-    start_dt = datetime.strptime(start, "%Y-%m-%d %H:%M:%S")
-    end_dt = datetime.strptime(end, "%Y-%m-%d %H:%M:%S")
-    return end_dt - start_dt
+# States logged by main.py. A state lasts until the next state is logged.
+STATES = ('Active', 'distracted', 'looking_away', 'asleep', 'absent')
 
-# Fetch timestamps helper function
-def fetch_timestamps(cursor, user_id, activity):
-    try:
-        cursor.execute("""
-            SELECT MIN(timestamp), MAX(timestamp)
-            FROM activity_log 
-            WHERE user_id = ? AND activity = ?
-        """, (user_id, activity))
-        return cursor.fetchone()
-    except Exception as e:
-        print(f"Error fetching timestamps: {e}")
-        return None, None
+# Add up the time spent in each state
+def state_durations(events):
+    durations = {state: timedelta() for state in STATES}
+    current, since = None, None
+    for activity, timestamp in events:
+        time = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
+        # If a session did not end properly, the length of its last state is unknown
+        if current in durations and activity != 'Session started':
+            durations[current] += time - since
+        current, since = activity, time
+    return durations
 
-@app.route('/sessionview/<id>')
+@app.route('/sessionview/<int:id>')
 def seesionview(id):
     if 'is_admin' in session and session['is_admin']:
+        activities = STATES + ('Session started', 'Session ended')
         with sqlite3.connect(DATABASE) as conn:
             cursor = conn.cursor()
-
-            # Fetch timestamps for each activity
-            activity1, activity2 = fetch_timestamps(cursor, id, 'Active')
-            distracted1, distracted2 = fetch_timestamps(cursor, id, 'distracted')
-            looking_away1, looking_away2 = fetch_timestamps(cursor, id, 'looking_away')
-            asleep1, asleep2 = fetch_timestamps(cursor, id, 'asleep')
-
-            # Calculate durations
-            at = durc(activity1, activity2) if activity1 and activity2 else "N/A"
-            dt = durc(distracted1, distracted2) if distracted1 and distracted2 else "N/A"
-            lat = durc(looking_away1, looking_away2) if looking_away1 and looking_away2 else "N/A"
-            ast = durc(asleep1, asleep2) if asleep1 and asleep2 else "N/A"
-
-        return render_template('sessionview.html', at=at, lat=lat, dt=dt, ast=ast)
+            cursor.execute(f"""
+                SELECT activity, timestamp
+                FROM activity_log
+                WHERE user_id = ? AND activity IN ({', '.join('?' * len(activities))})
+                ORDER BY id
+            """, (id, *activities))
+            durations = state_durations(cursor.fetchall())
+        return render_template('sessionview.html', at=durations['Active'], lat=durations['looking_away'],
+                               dt=durations['distracted'], ast=durations['asleep'], abt=durations['absent'])
     return redirect(url_for('home'))
 
 @app.route('/logout')
@@ -171,4 +178,4 @@ def logout():
 
 if __name__ == '__main__':
     init_db()
-    app.run(debug=True)
+    app.run()

@@ -4,8 +4,8 @@ A computer vision–based system that monitors student attentiveness during onli
 
 ## Features
 
-- **Real-time attention scoring** — tracks eye aspect ratio, gaze direction, and head pose using `dlib`'s 68-point facial landmark model to detect distraction or drowsiness
-- **Google Meet session verification** — uses Selenium and image comparison (SSIM) to confirm an active Meet session is running
+- **Real-time attention scoring** — tracks eye aspect ratio, gaze direction, and head pose using OpenCV's YuNet face detector and 68-point LBF facial landmark model to detect distraction or drowsiness
+- **Google Meet session verification** — uses Selenium to check that the browser is in a Meet class
 - **User authentication** — registration and login with hashed passwords
 - **Student profile & session view** — students can view their own attentiveness history
 - **Admin dashboard** — view all users, their activity logs, and attention session summaries
@@ -14,7 +14,7 @@ A computer vision–based system that monitors student attentiveness during onli
 ## Tech Stack
 
 - **Backend:** Python, Flask
-- **Computer Vision:** OpenCV, dlib, NumPy
+- **Computer Vision:** OpenCV, NumPy
 - **Browser Automation:** Selenium, webdriver-manager
 - **Database:** SQLite
 - **Frontend:** HTML, CSS (Jinja2 templates)
@@ -26,15 +26,19 @@ A computer vision–based system that monitors student attentiveness during onli
 ├── app.py                          # Flask web app (auth, dashboard, routes)
 ├── main.py                         # Real-time attention detection (webcam)
 ├── Attention_Scorer_Module.py      # Computes attention score from eye/head data
+├── Face_Detector_Module.py         # Finds the face and its 68 keypoints
 ├── Eye_Dector_Module.py            # Eye aspect ratio & gaze detection
 ├── Pose_Estimation_Module.py       # Head pose estimation
 ├── Utils.py                        # Shared helper functions
+├── download_model.py               # Downloads the face detection models
+├── meet_url.py                     # Checks if a URL is a Google Meet class
 ├── findmeet.py                     # SSIM-based image comparison utility
 ├── gmeetcheck.py                   # Checks for an active Google Meet tab
 ├── grabscreen.py                   # Screen capture utility
 ├── templates/                      # HTML templates (login, admin, profile, etc.)
 ├── static/                         # CSS and static assets
-└── predictor/                      # Place the dlib facial landmark model here
+├── predictor/                      # The face detection models are saved here
+└── requirements.txt
 ```
 
 ## Setup
@@ -47,33 +51,40 @@ cd <repo-name>
 
 ### 2. Install dependencies
 ```bash
-pip install flask opencv-python dlib numpy selenium webdriver-manager scikit-image werkzeug
+pip install -r requirements.txt
 ```
 
-### 3. Download the facial landmark model
-This project requires dlib's pretrained 68-point facial landmark model, which is **not included** in this repo due to its size (~96MB).
+### 3. Download the face detection models
+The pretrained models are **not included** in this repo due to their size (~55MB).
 
 ```bash
-curl -L -o predictor/shape_predictor_68_face_landmarks.dat.bz2 \
-  http://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2
-bzip2 -d predictor/shape_predictor_68_face_landmarks.dat.bz2
+python download_model.py
 ```
 
-### 4. Run the Flask app
+### 4. Create an admin account
+```bash
+flask --app app create-admin
+```
+
+### 5. Run the Flask app
 ```bash
 python app.py
 ```
 
-### 5. Run the attention detector (separate terminal, requires a webcam)
+Open http://127.0.0.1:5000, register a student account and log in.
+
+### 6. Run the attention detector (separate terminal, requires a webcam and Chrome)
 ```bash
 python main.py
 ```
 
+It monitors the student who last logged in. Join a class in the Chrome window that opens. Press `q` in the video window to stop.
+
 ## Notes
 
 - The SQLite database (`database.db`) is created automatically on first run and is not tracked in this repo.
-- Default admin login is hardcoded as `admin` / `admin` — **change this before any real deployment.**
-- Set a proper `SECRET_KEY` environment variable in production rather than relying on the default.
+- Session durations are only correct for sessions recorded by this version of `main.py`.
+- Set the `SECRET_KEY` environment variable to keep users logged in when the app restarts.
 
 ## Acknowledgements
 

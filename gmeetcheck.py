@@ -3,6 +3,8 @@ from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
+from meet_url import is_meet_class
+
 # Set up the Chrome WebDriver
 service = Service(ChromeDriverManager().install())
 driver = webdriver.Chrome(service=service)
@@ -16,10 +18,10 @@ try:
         current_url = driver.current_url
 
         # Check if the current URL is a Google Meet URL
-        if 'https://workspace.google.com/products/meet/' in current_url:
-            print("This is a Google Meet URL.")
+        if is_meet_class(current_url):
+            print("This is a Google Meet class.")
         else:
-            print("This is not a Google Meet URL.")
+            print("This is not a Google Meet class.")
         
         # Wait for 5 seconds before checking again
         time.sleep(5)

@@ -161,7 +161,7 @@ class EyeDetector:
             min_y = np.min(eye_array[:, 1])
             max_y = np.max(eye_array[:, 1])
 
-            eye_roi = self.frame[min_y-2:max_y+2, min_x-2:max_x+2]
+            eye_roi = self.frame[max(min_y-2, 0):max(max_y+2, 0), max(min_x-2, 0):max(max_x+2, 0)]
 
             return eye_roi
 
@@ -173,6 +173,9 @@ class EyeDetector:
             :return: (gaze_score, eye_roi): tuple
                 tuple
             """
+
+            if eye_roi.shape[0] < 2 or eye_roi.shape[1] < 2:  # the eye is outside of the frame
+                return None, None
 
             eye_center = np.array(
                 [(eye_roi.shape[1] // 2), (eye_roi.shape[0] // 2)])  # eye ROI center position
@@ -227,10 +230,10 @@ class EyeDetector:
             cv2.imshow("left eye", left_eye)
             cv2.imshow("right eye", right_eye)
 
-        if gaze_eye_left and gaze_eye_right:
+        if gaze_eye_left is not None and gaze_eye_right is not None:
 
             # computes the average gaze score for the 2 eyes
-            avg_gaze_score = (gaze_eye_left + gaze_eye_left) / 2
+            avg_gaze_score = (gaze_eye_left + gaze_eye_right) / 2
             return avg_gaze_score
 
         else:

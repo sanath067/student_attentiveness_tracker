@@ -2,25 +2,21 @@ import time
 import argparse
 
 import cv2
-import dlib
 import numpy as np
 
-from Utils import get_face_area
+from Face_Detector_Module import FaceDetector
 from Eye_Dector_Module import EyeDetector as EyeDet
 from Pose_Estimation_Module import HeadPoseEstimator as HeadPoseEst
 from Attention_Scorer_Module import AttentionScorer as AttScorer
+import pyttsx3
 import sqlite3
-import time
 from selenium import webdriver
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
-# Set up the Chrome WebDriver
-service = Service(ChromeDriverManager().install())
-driver = webdriver.Chrome(service=service)
+from meet_url import is_meet_class
 
-# Open Google Meet or any URL to start with
-driver.get('https://meet.google.com/')
 # camera matrix obtained from the camera calibration script, using a 9x6 chessboard
 camera_matrix = np.array(
     [[899.12150372, 0., 644.26261492],
@@ -32,23 +28,63 @@ DATABASE = 'database.db'
 dist_coeffs = np.array(
     [[-0.03792548, 0.09233237, 0.00419088, 0.00317323, -0.15804257]], dtype="double")
 
+# seconds between two checks of the browser URL
+URL_CHECK_INTERVAL = 2
+
+# seconds a new state has to last before it is logged, so that single frames don't change the state
+STATE_HOLD = 1
+
+# seconds without any frame from the camera before the program stops
+CAMERA_TIMEOUT = 30
+
+# spoken when the student enters one of these states
+ALERTS = {
+    "asleep": "Please Concentrate on Learning",
+    "looking_away": "Please Concentrate on Learning",
+    "distracted": "Please Concentrate on Learning",
+    "absent": "Student is not Present",
+}
+
+
 # Helper function to log activity
 def log_activity(user_id, activity):
-    print("writing database")
     with sqlite3.connect(DATABASE) as conn:
-        print("successfull")
         cursor = conn.cursor()
         cursor.execute("INSERT INTO activity_log (user_id, activity) VALUES (?, ?)", (user_id, activity))
         conn.commit()
 
 
+def read_student_id():
+    """Return the id of the student who last logged in to the web app, or None"""
+    try:
+        with open('session.txt', 'r') as file:
+            return int(file.read())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def speak(message):
+    engine = pyttsx3.init()
+    engine.say(message)
+    engine.runAndWait()
+
+
+def open_meet():
+    """Open Google Meet in Chrome and return the browser driver"""
+    service = Service(ChromeDriverManager().install())
+    driver = webdriver.Chrome(service=service)
+    driver.get('https://meet.google.com/')
+    return driver
+
+
+def in_meet_class(driver):
+    try:
+        return is_meet_class(driver.current_url)
+    except WebDriverException:  # the browser was closed
+        return False
+
 
 def main():
-    a=0
-    b=0
-    c=0
-    d=0
-
     parser = argparse.ArgumentParser(description='Driver State Detection')
 
     # selection the camera number, default is 0 (webcam)
@@ -106,6 +142,53 @@ def main():
             print(
                 "OpenCV optimization could not be set to True, the script may be slower than expected")
 
+    student_id = read_student_id()
+    if student_id is None:
+        print("No student is logged in. Start app.py and log in as a student first.")
+        return
+
+    # instantiation of the face and keypoint detector object
+    try:
+        Detector = FaceDetector()
+    except FileNotFoundError as error:
+        print(error)
+        return
+
+    # instantiation of the eye detector and pose estimator objects
+    Eye_det = EyeDet(show_processing=args.show_eye_proc)
+
+    Head_pose = HeadPoseEst(show_axis=args.show_axis)
+
+    # instantiation of the attention scorer object, with the various thresholds
+    # NOTE: set verbose to True for additional printed information about the scores
+    Scorer = AttScorer(args.fps_limit, ear_tresh=args.ear_tresh, ear_time_tresh=args.ear_time_tresh, gaze_tresh=args.gaze_tresh,
+                       gaze_time_tresh=args.gaze_time_tresh, pitch_tresh=args.pitch_tresh, yaw_tresh=args.yaw_tresh,
+                       roll_tresh=args.roll_tresh, pose_time_tresh=args.pose_time_tresh, verbose=args.verbose)
+
+    # open the browser before the camera, because some cameras stop working if no frames are read for a while
+    driver = open_meet()
+    cap = None
+    try:
+        # capture the input from the default system camera (camera number 0)
+        cap = cv2.VideoCapture(args.camera)
+        if not cap.isOpened():  # if the camera can't be opened exit the program
+            print("Cannot open camera")
+            return
+
+        log_activity(student_id, "Session started")
+        try:
+            monitor(args, cap, driver, student_id, Detector, Eye_det, Head_pose, Scorer)
+        finally:
+            log_activity(student_id, "Session ended")
+    finally:
+        if cap is not None:
+            cap.release()
+        cv2.destroyAllWindows()
+        driver.quit()
+
+
+def monitor(args, cap, driver, student_id, Detector, Eye_det, Head_pose, Scorer):
+    """Process webcam frames until 'q' is pressed or the camera stops"""
     ctime = 0  # current time (used to compute FPS)
     ptime = 0  # past time (used to compute FPS)
     prev_time = 0  # previous time variable, used to set the FPS limit
@@ -115,37 +198,26 @@ def main():
 
     # previous landmarks for head pose estimation (initially set to None) (used for smoothing)
     prev_landmarks = None
-
-    # instantiation of the dlib face detector object
-    Detector = dlib.get_frontal_face_detector()
-    Predictor = dlib.shape_predictor(
-        "predictor/shape_predictor_68_face_landmarks.dat")  # instantiation of the dlib keypoint detector model
- 
-    # instantiation of the eye detector and pose estimator objects
-    Eye_det = EyeDet(show_processing=args.show_eye_proc)
-
-    Head_pose = HeadPoseEst(show_axis=args.show_axis)
-
-    # instantiation of the attention scorer object, with the various thresholds
-    # NOTE: set verbose to True for additional printed information about the scores
-    Scorer = AttScorer(fps_lim, ear_tresh=args.ear_tresh, ear_time_tresh=args.ear_time_tresh, gaze_tresh=args.gaze_tresh,
-                       gaze_time_tresh=args.gaze_time_tresh, pitch_tresh=args.pitch_tresh, yaw_tresh=args.yaw_tresh,
-                       roll_tresh=args.roll_tresh, pose_time_tresh=args.pose_time_tresh, verbose=args.verbose)
-
-    # capture the input from the default system camera (camera number 0)
-    cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():  # if the camera can't be opened exit the program
-        print("Cannot open camera")
-        exit()
+    state = None  # current state of the student, logged every time it changes
+    on_meet = None  # whether the browser is in a Meet class, logged every time it changes
+    last_url_check = 0
+    camera_lost_time = None  # when the camera stopped sending frames
+    seen_state, seen_since = None, 0  # latest state seen and since when
 
     while True:  # infinite loop for webcam video capture
 
         delta_time = time.perf_counter() - prev_time  # delta time for FPS capping
         ret, frame = cap.read()  # read a frame from the webcam
 
-        if not ret:  # if a frame can't be read, exit the program
-            print("Can't receive frame from camera/stream end")
-            break
+        if not ret:  # if no frame can be read for a while, exit the program
+            if camera_lost_time is None:
+                camera_lost_time = time.perf_counter()
+            if time.perf_counter() - camera_lost_time > CAMERA_TIMEOUT:
+                print("Can't receive frame from camera/stream end")
+                break
+            time.sleep(0.1)
+            continue
+        camera_lost_time = None
 
          # if the frame comes from webcam, flip it so it looks like a mirror.
         if args.camera == 0:
@@ -167,31 +239,12 @@ def main():
             # apply a bilateral filter to lower noise but keep frame details
             gray = cv2.bilateralFilter(gray, 5, 10, 10)
 
-            # find the faces using the dlib face detector
-            faces = Detector(gray)
+            # find the 68 keypoints of the biggest face
+            landmarks = Detector.get_landmarks(frame, gray)
 
-            if len(faces) <= 0:
-                with open('session.txt', 'r') as file:
-                    content = file.read()
-                    print("File Content:\n", content)
-                    
-                log_activity(content, "Student is present")
-                
-                import pyttsx3
-                engine = pyttsx3.init()
-                engine.say("Student is not Present")
-                engine.runAndWait()
-                
-                
+            new_state = "absent"
 
-            if len(faces) > 0:  # process the frame only if at least a face is found
-
-                # take only the bounding box of the biggest face
-                faces = sorted(faces, key=get_face_area, reverse=True)
-                driver_face = faces[0]
-
-                # predict the 68 facial keypoints position
-                landmarks = Predictor(gray, driver_face)
+            if landmarks is not None:  # process the frame only if a face is found
 
                 # shows the eye keypoints (can be commented)
                 Eye_det.show_eye_keypoints(
@@ -243,71 +296,30 @@ def main():
                                                                       head_pitch=pitch,
                                                                       head_yaw=yaw,
                                                                       )
-                print(asleep)
-                print(looking_away)
-                print(distracted)
-
-                # if the state of attention of the driver is not normal, show an alert on screen
-                if asleep :
-                    with open('session.txt', 'r') as file:
-                        content = file.read()
-                        print("File Content:\n", content)
-                    if(a==0):
-                        log_activity(content, "asleep")
-                        a==1
-                        b=0
-                        c=0
-                        d=0
-                    import pyttsx3
-                    engine = pyttsx3.init()
-                    engine.say("Please Concentrate on Learning")
-                    engine.runAndWait()
-                    cv2.putText(frame, "ASLEEP!", (10, 300),
-                                cv2.FONT_HERSHEY_PLAIN, 1, (0, 0, 255), 1, cv2.LINE_AA)
-                if looking_away:
-                    with open('session.txt', 'r') as file:
-                        content = file.read()
-                        print("File Content:\n", content)
-                    if(b==0):
-                        log_activity(content, "looking_away")
-                        b=1
-                        a=0
-                        c=0
-                        d=0
-                    import pyttsx3
-                    engine = pyttsx3.init()
-                    engine.say("please Concentrate on Learning")
-                    engine.runAndWait()
-                    cv2.putText(frame, "LOOKING AWAY!", (10, 320),
-                                cv2.FONT_HERSHEY_PLAIN, 1, (0, 0, 255), 1, cv2.LINE_AA)
+                # if the state of attention is not normal, show an alert on screen
+                new_state = "Active"
                 if distracted:
-                    with open('session.txt', 'r') as file:
-                        content = file.read()
-                        print("File Content:\n", content)
-                    if(c==0):
-                        b=0
-                        a=0
-                        c=1
-                        d=0
-                        log_activity(content, "distracted")
-                    import pyttsx3
-                    engine = pyttsx3.init()
-                    engine.say("Please Concentrate on Learning")
-                    engine.runAndWait()
+                    new_state = "distracted"
                     cv2.putText(frame, "DISTRACTED!", (10, 340),
                                 cv2.FONT_HERSHEY_PLAIN, 1, (0, 0, 255), 1, cv2.LINE_AA)
-                if (distracted == False and looking_away == False and asleep == False):
-                    print("Normal")
-                    if(d==0):
-                        with open('session.txt', 'r') as file:
-                            content = file.read()
-                        print("File Content:\n", content)
-                        b=0
-                        a=0
-                        c=0
-                        d=1
-                        log_activity(content, "Active")
-                    
+                if looking_away:
+                    new_state = "looking_away"
+                    cv2.putText(frame, "LOOKING AWAY!", (10, 320),
+                                cv2.FONT_HERSHEY_PLAIN, 1, (0, 0, 255), 1, cv2.LINE_AA)
+                if asleep:
+                    new_state = "asleep"
+                    cv2.putText(frame, "ASLEEP!", (10, 300),
+                                cv2.FONT_HERSHEY_PLAIN, 1, (0, 0, 255), 1, cv2.LINE_AA)
+
+            # log the state only when it changes, so its duration can be computed
+            if new_state != seen_state:
+                seen_state, seen_since = new_state, time.perf_counter()
+            if new_state != state and time.perf_counter() - seen_since >= STATE_HOLD:
+                state = new_state
+                print(f"State: {state}")
+                log_activity(student_id, state)
+                if state in ALERTS:
+                    speak(ALERTS[state])
 
             # stop the tick counter for computing the processing time for each frame
             e2 = cv2.getTickCount()
@@ -323,34 +335,17 @@ def main():
 
             # show the frame on screen
             cv2.imshow("Press 'q' to terminate", frame)
-            current_url = driver.current_url
-            if 'https://workspace.google.com/products/meet/' in current_url:
-                print("This is a Google Meet URL.")
-                f=0
-            else:
-                print("This is not a Google Meet URL.")
-                with open('session.txt', 'r') as file:
-                        content = file.read()
-                        print("File Content:\n", content)
-                
-                if(f==0):
-                    b=1
-                    a=0
-                    c=0
-                    d=0
-                    f=1
-                    log_activity(content, "Some other url is openend")
-            #time.sleep(5)
+
+            if time.perf_counter() - last_url_check >= URL_CHECK_INTERVAL:
+                last_url_check = time.perf_counter()
+                now_on_meet = in_meet_class(driver)
+                if now_on_meet != on_meet:
+                    on_meet = now_on_meet
+                    log_activity(student_id, "Joined Google Meet class" if on_meet else "Not in Google Meet class")
 
         # if the key "q" is pressed on the keyboard, the program is terminated
         if cv2.waitKey(20) & 0xFF == ord('q'):
-            driver.quit()
             break
-
-    cap.release()
-    cv2.destroyAllWindows()
-
-    return
 
 
 if __name__ == "__main__":
