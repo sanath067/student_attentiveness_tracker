@@ -31,6 +31,12 @@ dist_coeffs = np.array(
 # seconds between two checks of the browser URL
 URL_CHECK_INTERVAL = 2
 
+# seconds a new state has to last before it is logged, so that single frames don't change the state
+STATE_HOLD = 1
+
+# seconds without any frame from the camera before the program stops
+CAMERA_TIMEOUT = 30
+
 # spoken when the student enters one of these states
 ALERTS = {
     "asleep": "Please Concentrate on Learning",
@@ -159,19 +165,24 @@ def main():
                        gaze_time_tresh=args.gaze_time_tresh, pitch_tresh=args.pitch_tresh, yaw_tresh=args.yaw_tresh,
                        roll_tresh=args.roll_tresh, pose_time_tresh=args.pose_time_tresh, verbose=args.verbose)
 
-    # capture the input from the default system camera (camera number 0)
-    cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():  # if the camera can't be opened exit the program
-        print("Cannot open camera")
-        return
-
+    # open the browser before the camera, because some cameras stop working if no frames are read for a while
     driver = open_meet()
-    log_activity(student_id, "Session started")
+    cap = None
     try:
-        monitor(args, cap, driver, student_id, Detector, Eye_det, Head_pose, Scorer)
+        # capture the input from the default system camera (camera number 0)
+        cap = cv2.VideoCapture(args.camera)
+        if not cap.isOpened():  # if the camera can't be opened exit the program
+            print("Cannot open camera")
+            return
+
+        log_activity(student_id, "Session started")
+        try:
+            monitor(args, cap, driver, student_id, Detector, Eye_det, Head_pose, Scorer)
+        finally:
+            log_activity(student_id, "Session ended")
     finally:
-        log_activity(student_id, "Session ended")
-        cap.release()
+        if cap is not None:
+            cap.release()
         cv2.destroyAllWindows()
         driver.quit()
 
@@ -190,15 +201,23 @@ def monitor(args, cap, driver, student_id, Detector, Eye_det, Head_pose, Scorer)
     state = None  # current state of the student, logged every time it changes
     on_meet = None  # whether the browser is in a Meet class, logged every time it changes
     last_url_check = 0
+    camera_lost_time = None  # when the camera stopped sending frames
+    seen_state, seen_since = None, 0  # latest state seen and since when
 
     while True:  # infinite loop for webcam video capture
 
         delta_time = time.perf_counter() - prev_time  # delta time for FPS capping
         ret, frame = cap.read()  # read a frame from the webcam
 
-        if not ret:  # if a frame can't be read, exit the program
-            print("Can't receive frame from camera/stream end")
-            break
+        if not ret:  # if no frame can be read for a while, exit the program
+            if camera_lost_time is None:
+                camera_lost_time = time.perf_counter()
+            if time.perf_counter() - camera_lost_time > CAMERA_TIMEOUT:
+                print("Can't receive frame from camera/stream end")
+                break
+            time.sleep(0.1)
+            continue
+        camera_lost_time = None
 
          # if the frame comes from webcam, flip it so it looks like a mirror.
         if args.camera == 0:
@@ -293,7 +312,9 @@ def monitor(args, cap, driver, student_id, Detector, Eye_det, Head_pose, Scorer)
                                 cv2.FONT_HERSHEY_PLAIN, 1, (0, 0, 255), 1, cv2.LINE_AA)
 
             # log the state only when it changes, so its duration can be computed
-            if new_state != state:
+            if new_state != seen_state:
+                seen_state, seen_since = new_state, time.perf_counter()
+            if new_state != state and time.perf_counter() - seen_since >= STATE_HOLD:
                 state = new_state
                 print(f"State: {state}")
                 log_activity(student_id, state)
