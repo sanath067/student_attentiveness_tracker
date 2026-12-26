@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+database.db
+session.txt
+screenshot.png
+predictor/*.onnx
+predictor/*.yaml

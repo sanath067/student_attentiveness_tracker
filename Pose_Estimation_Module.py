@@ -148,7 +148,7 @@ class HeadPoseEstimator:
             # using the Rodrigues formula, this functions computes the Rotation Matrix from the rotation vector
             Rmat = np.matrix(cv2.Rodrigues(rvec)[0])
 
-            yaw, pitch, roll = rotationMatrixToEulerAngles(
+            pitch, yaw, roll = rotationMatrixToEulerAngles(
                 self.R_flip*Rmat) * 180/np.pi
 
             """

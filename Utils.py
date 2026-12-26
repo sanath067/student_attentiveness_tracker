@@ -19,17 +19,6 @@ def resize(frame, scale_percent):
     return resized
 
 
-def get_face_area(face):
-    """
-    Computes the area of the bounding box ROI of the face detected by the dlib face detector
-    It's used to sort the detected faces by the box area
-
-    :param face: dlib bounding box of a detected face in faces
-    :return: area of the face bounding box
-    """
-    return abs((face.left() - face.right()) * (face.bottom() - face.top()))
-
-
 def show_keypoints(keypoints, frame):
     """
     Draw circles on the opencv frame over the face keypoints predicted by the dlib predictor
@@ -102,8 +91,8 @@ def rotationMatrixToEulerAngles(R, precision=1e-4):
         3 x 3 Rotation matrix
     :param precision: float
         precision to respect to accept a zero value in identity matrix check (default is 1e-4)
-    :return: (yaw, pitch, roll) tuple of float numbers
-        Euler angles in radians in the order of YAW, PITCH, ROLL
+    :return: (pitch, yaw, roll) tuple of float numbers
+        Euler angles in radians in the order of PITCH, YAW, ROLL
     '''
 
     # Calculates Tait–Bryan Euler angles from a Rotation Matrix
@@ -114,19 +103,19 @@ def rotationMatrixToEulerAngles(R, precision=1e-4):
     singular = sy < precision
 
     if not singular:  # if not in a singularity, use the standard formula
-        x = np.arctan2(R[2, 1], R[2, 2])  # atan2(R31, R33) -> YAW, angle PSI
+        x = np.arctan2(R[2, 1], R[2, 2])  # atan2(R31, R33) -> PITCH, angle PSI
 
-        # atan2(-R31, sqrt(R11^2 + R21^2)) -> PITCH, angle delta
+        # atan2(-R31, sqrt(R11^2 + R21^2)) -> YAW, angle delta
         y = np.arctan2(-R[2, 0], sy)
 
         z = np.arctan2(R[1, 0], R[0, 0])  # atan2(R21,R11) -> ROLL, angle phi
 
-    else:  # if in gymbal lock, use different formula for yaw, pitch roll
+    else:  # if in gymbal lock, use different formula for pitch, yaw, roll
         x = np.arctan2(-R[1, 2], R[1, 1])
         y = np.arctan2(-R[2, 0], sy)
         z = 0
 
-    return np.array([x, y, z])  # returns YAW, PITCH, ROLL angles in radians
+    return np.array([x, y, z])  # returns PITCH, YAW, ROLL angles in radians
 
 
 def draw_pose_info(frame, img_point, point_proj, roll=None, pitch=None, yaw=None):
